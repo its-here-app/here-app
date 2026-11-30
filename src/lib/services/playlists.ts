@@ -123,9 +123,14 @@ export async function getExplorePlaylists(
       : Promise.resolve({ data: [] as any[] }),
   ]);
 
+  // Only surface playlists with enough spots to be worth exploring. There's
+  // no spot_count column, so this is checked on the embedded count after fetch.
+  const MIN_SPOTS = 6; // more than 5 spots
+  const hasEnoughSpots = (p: any) => (p.playlist_spots?.[0]?.count ?? 0) >= MIN_SPOTS;
+
   const pool = new Map<string, any>();
   for (const p of [...(cityResult.data ?? []), ...(mutualResult.data ?? [])]) {
-    if (excludeIds.has(p.user_id)) continue;
+    if (excludeIds.has(p.user_id) || !hasEnoughSpots(p)) continue;
     pool.set(p.id, p);
   }
 
@@ -138,13 +143,19 @@ export async function getExplorePlaylists(
   // playlists at all" case and the "some local playlists but not enough"
   // case, for both city-scoped and unscoped requests.
   if (pool.size < 8) {
+    // Take the 120 most recent eligible playlists (excluding the user and
+    // people they follow in the query itself, so the limit isn't eaten by
+    // rows we'd discard). The final sort below shuffles them, so the visible
+    // picks are random within that recent window.
     const { data: fillerPlaylists } = await supabase
       .from("playlists")
       .select(selectClause)
       .eq("is_public", true)
-      .limit(60);
+      .not("user_id", "in", `(${[...excludeIds].join(",")})`)
+      .order("created_at", { ascending: false })
+      .limit(120);
     for (const p of fillerPlaylists ?? []) {
-      if (excludeIds.has(p.user_id) || pool.has(p.id)) continue;
+      if (excludeIds.has(p.user_id) || pool.has(p.id) || !hasEnoughSpots(p)) continue;
       pool.set(p.id, p);
     }
   }
