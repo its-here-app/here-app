@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import PlaylistEditor from "./PlaylistEditor";
 import { dismissAllSnackbars } from "@/components/ui/Snackbar";
 import { useAuth } from "@/lib/authContext";
+import { canGoBackInApp } from "@/lib/inAppHistory";
 
 interface Props {
   playlist: any;
@@ -42,31 +43,15 @@ export default function PlaylistOverlay({ playlist, isOwner, fromNew }: Props) {
       router.push(`/${playlist.profiles.username}`);
       return;
     }
-    let referrerPath = withinAppReferrerPath();
-    // A referrer that's the same URL we're already on (e.g. this page was
-    // reloaded, or was reached via a link pointing at itself) makes
-    // router.push a no-op — nothing would happen when clicking Close.
-    if (referrerPath === `${window.location.pathname}${window.location.search}`) {
-      referrerPath = null;
+    // Reached from another page of the app: go back to it, so closing doesn't
+    // add a history entry (pushing the profile here made back on the profile
+    // return to this playlist, looping). Otherwise (direct visit, reload,
+    // shared link) there's nothing in-app to go back to, so go to the owner.
+    if (canGoBackInApp()) {
+      router.back();
+      return;
     }
-    // (playlist) and (main) are separate root layouts (each with their own
-    // html/body), so this close always crosses a root-layout boundary.
-    // router.back() drives that via popstate, which doesn't reliably force
-    // the full reload Next does for push/Link across root layouts — it can
-    // leave shared chrome (Sidebar/BottomNav/AppShell) half-mounted and
-    // serve stale Router Cache data. Always push instead.
-    router.push(referrerPath ?? `/${playlist.profiles.username}`);
-  }
-
-  function withinAppReferrerPath(): string | null {
-    if (!document.referrer) return null;
-    try {
-      const url = new URL(document.referrer);
-      if (url.origin !== window.location.origin) return null;
-      return `${url.pathname}${url.search}`;
-    } catch {
-      return null;
-    }
+    router.push(`/${playlist.profiles.username}`);
   }
 
   return (

@@ -54,6 +54,7 @@ import {
 } from "@dnd-kit/sortable";
 import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import type { InitialCity } from "@/components/modals/CreatePlaylistCityPicker";
+import { canGoBackInApp } from "@/lib/inAppHistory";
 import type { DraftSpot, SearchResult } from "@/types";
 
 // ─── Shared form body ────────────────────────────────────────────────────────
@@ -308,30 +309,12 @@ export default function CreatePlaylistPage({ initialCity }: { initialCity: Initi
 
   // ── Navigation ─────────────────────────────────────────────────────────────
 
-  function withinAppReferrerPath(): string | null {
-    if (!document.referrer) return null;
-    try {
-      const url = new URL(document.referrer);
-      if (url.origin !== window.location.origin) return null;
-      return `${url.pathname}${url.search}`;
-    } catch {
-      return null;
-    }
-  }
-
   function goBack() {
-    const referrerPath = withinAppReferrerPath();
-    if (!referrerPath) {
-      router.push("/");
-    } else if (window.history.length > 1) {
-      // There's a same-origin referrer *and* an entry to pop in this tab's
-      // own history, so a real back() is safe — e.g. this rules out a link
-      // opened in a new tab, where the referrer is same-origin but this
-      // tab's history is empty and back() would be a no-op.
-      router.back();
-    } else {
-      router.push(referrerPath);
-    }
+    // Reached from another page of the app: go back to it. Otherwise (direct
+    // visit, reload, link opened in a new tab) there's no in-app page behind
+    // this one, so go home.
+    if (canGoBackInApp()) router.back();
+    else router.push("/");
   }
 
   // ── Import ─────────────────────────────────────────────────────────────────

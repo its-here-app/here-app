@@ -444,11 +444,9 @@ export default function PlaylistEditor({ playlist, isOwner, onClose, closeReady 
     const playlistId = playlist.id;
 
     // Delete right away rather than deferring it to a snackbar's "undo"
-    // grace period: `/new`'s route group has its own root layout, so
-    // leaving this page for the profile is a full navigation that tears
-    // down any pending JS timers — a deferred delete would silently never
-    // run, leaving the playlist undeleted until the tab happened to still
-    // be open when the timer fired.
+    // grace period: a deferred delete lives in a JS timer, so closing the tab,
+    // reloading, or leaving for sign-in (a separate root layout, so a full
+    // page load) before it fired would silently leave the playlist undeleted.
     try {
       await deletePlaylistAction(playlistId, username);
     } catch (err) {
