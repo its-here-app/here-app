@@ -3,7 +3,8 @@
 import { useState, useEffect, useRef } from "react";
 import { useShare, copyToClipboard } from "@/lib/useShare";
 import { useAuth } from "@/lib/authContext";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useCanGoBackInApp } from "@/lib/inAppHistory";
+import { useRouter } from "next/navigation";
 import NextLink from "next/link";
 import { AppBarConfig } from "@/lib/appBarContext";
 import { IconButton } from "@/components/ui/IconButton";
@@ -44,10 +45,13 @@ interface ProfileHeaderProps {
 export default function ProfileHeader({ profile }: ProfileHeaderProps) {
   const { user, loading: authLoading, signingOut, setSigningOut } = useAuth();
   const router = useRouter();
-  const searchParams = useSearchParams();
   const isOwnProfile = user?.id === profile.id;
 
-  const canGoBack = searchParams.get("back") === "1";
+  // Show a back arrow on someone else's profile when you've navigated here
+  // from another page of the app. Your own profile is a top-level destination
+  // (reached from the nav), so it never gets one. Without in-app history
+  // (direct visit, reload, shared link), back would leave the site, so hide it.
+  const canGoBack = useCanGoBackInApp() && !isOwnProfile;
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isSheetOpen, setIsSheetOpen] = useState(false);
   const [isConfirmBlockOpen, setIsConfirmBlockOpen] = useState(false);
@@ -257,6 +261,10 @@ export default function ProfileHeader({ profile }: ProfileHeaderProps) {
   return (
     <>
       <AppBarConfig
+        // Opened from inside the app, the profile acts as a pushed screen:
+        // back arrow on top, no bottom tabs (mobile only; desktop already
+        // has no bottom nav).
+        hideBottomNav={canGoBack}
         left={
           !user ? (
             <NextLink href="/" className="cursor-pointer">

@@ -12,6 +12,8 @@ import {
 
 interface AppBarState {
   hidden?: boolean;
+  /** Hide the mobile bottom nav (e.g. on a pushed screen with a back arrow). */
+  hideBottomNav?: boolean;
   left?: ReactNode;
   center?: ReactNode;
   right?: ReactNode;
@@ -52,11 +54,11 @@ export function useAppBar() {
 // Mount inside a page or component to configure AppBar slots.
 // Automatically clears on unmount so AppBar resets when leaving the page.
 
-export function AppBarConfig({ hidden, left, center, right }: AppBarState) {
+export function AppBarConfig({ hidden, hideBottomNav, left, center, right }: AppBarState) {
   const { setState, clearState } = useAppBar();
   useLayoutEffect(() => {
-    setState({ hidden, left, center, right });
+    setState({ hidden, hideBottomNav, left, center, right });
     return clearState;
-  }, [hidden, left, center, right]);
+  }, [hidden, hideBottomNav, left, center, right]);
   return null;
 }
