@@ -102,7 +102,7 @@ export default function FollowsModal({
         {list.map((u) => (
           <li key={u.id}>
             <Link
-              href={`/${u.username}?back=1`}
+              href={`/${u.username}`}
               onClick={onClose}
               className="flex items-center gap-2 p-2 -mx-2"
             >
