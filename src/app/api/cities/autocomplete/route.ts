@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { revalidateTag } from "next/cache";
 import { createClient } from "@supabase/supabase-js";
 import {
+  boroughPredictionsFor,
   buildCitySuggestions,
+  withBoroughs,
   type AutocompletePrediction,
 } from "@/lib/cityAutocomplete";
 import { normalizeForMatch } from "@/lib/cityResolution";
@@ -29,6 +31,9 @@ import {
 
 // Shorter queries are too ambiguous to be worth a billed Places call.
 const MIN_QUERY_LENGTH = 3;
+
+// Suggestions shown in the dropdown (Places itself returns at most 5).
+const MAX_SUGGESTIONS = 5;
 
 const AUTOCOMPLETE_URL =
   "https://maps.googleapis.com/maps/api/place/autocomplete/json";
@@ -67,10 +72,14 @@ async function searchDb(query: string): Promise<CityRow[]> {
     .ilike("display_name", `%${escapeLike(query)}%`)
     .limit(30);
 
+  return sortCityRows((data ?? []) as CityRow[], query);
+}
+
+function sortCityRows(rows: CityRow[], query: string): CityRow[] {
   const q = normalizeForMatch(query);
   const rank = (c: CityRow) =>
     baseName(c) === q ? 0 : baseName(c).startsWith(q) ? 1 : 2;
-  return ((data ?? []) as CityRow[]).sort(
+  return rows.sort(
     (a, b) =>
       rank(a) - rank(b) ||
       Number(b.is_primary) - Number(a.is_primary) ||
@@ -86,16 +95,31 @@ function isConfidentDbMatch(query: string, rows: CityRow[]): boolean {
   return rows.some((c) => baseName(c) === q);
 }
 
-async function dbResponse(rows: CityRow[]) {
+/** DB rows plus any NYC borough the text matches, which `cities` may not hold
+ *  yet (Google's city search never offers them; see `NYC_BOROUGHS`). The
+ *  boroughs are primary, so they rank first among same-named cities. */
+function withBoroughRows(rows: CityRow[], query: string): CityRow[] {
+  const known = new Set(rows.map((r) => r.google_place_id));
+  const boroughs: CityRow[] = boroughPredictionsFor(query)
+    .filter((p) => !known.has(p.place_id!))
+    .map((p) => ({
+      google_place_id: p.place_id!,
+      display_name: p.terms!.slice(0, -1).map((t) => t.value).join(", "),
+      is_primary: true,
+    }));
+  return sortCityRows([...rows, ...boroughs], query);
+}
+
+function dbResponse(rows: CityRow[], query: string) {
   return NextResponse.json(
-    { cities: rows.slice(0, 5) },
+    { cities: withBoroughRows(rows, query).slice(0, MAX_SUGGESTIONS) },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
 
 async function fallbackToDb(query: string) {
   try {
-    return dbResponse(await searchDb(query));
+    return dbResponse(await searchDb(query), query);
   } catch {
     return NextResponse.json(
       { cities: [] },
@@ -128,7 +152,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const known = await searchDb(query);
-    if (isConfidentDbMatch(query, known)) return dbResponse(known);
+    if (isConfidentDbMatch(query, known)) return dbResponse(known, query);
   } catch {
     // DB unavailable: fall through to Google.
   }
@@ -177,7 +201,10 @@ export async function GET(request: NextRequest) {
       return fallbackToDb(query);
     }
 
-    const cities = buildCitySuggestions(data.predictions ?? [], query);
+    const cities = buildCitySuggestions(
+      withBoroughs(data.predictions ?? [], query),
+      query,
+    ).slice(0, MAX_SUGGESTIONS);
 
     return NextResponse.json(
       { cities },
