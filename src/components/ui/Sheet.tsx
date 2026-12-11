@@ -81,7 +81,7 @@ export function ConfirmSheet({
   if (!isVisible) return null;
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-6">
+    <div className="light fixed inset-0 z-[60] flex items-center justify-center p-6">
       <Scrim visible={isAnimating} onClick={onClose} />
       <div
         className={`relative w-full sm:max-w-xs bg-surface-base rounded-[1rem] flex flex-col overflow-hidden transition-all duration-200 ${
@@ -222,7 +222,7 @@ export function Sheet({ isOpen, onClose, title, items, anchorRef, align }: Sheet
       <div
         ref={dropdownRef}
         style={dropdownPos}
-        className={`fixed z-[60] bg-surface-base rounded-[1rem] shadow-[2px_2px_15px_rgba(0,0,0,0.1)] px-[1.125rem] py-3 flex flex-col transition-all duration-150 origin-top ${
+        className={`light fixed z-[60] bg-surface-base rounded-[1rem] shadow-[2px_2px_15px_rgba(0,0,0,0.1)] px-[1.125rem] py-3 flex flex-col transition-all duration-150 origin-top ${
           isAnimating ? "opacity-100 scale-100" : "opacity-0 scale-95"
         }`}
       >
@@ -253,7 +253,7 @@ export function Sheet({ isOpen, onClose, title, items, anchorRef, align }: Sheet
 
   // ── Mobile bottom sheet ────────────────────────────────────────────────────
   return (
-    <div className="fixed inset-0 z-[60] flex flex-col justify-end">
+    <div className="light fixed inset-0 z-[60] flex flex-col justify-end">
       <Scrim visible={isAnimating} onClick={onClose} />
       <div
         className={`relative flex flex-col gap-2 p-3 w-full sm:max-w-sm mx-auto transition-transform duration-300 ${

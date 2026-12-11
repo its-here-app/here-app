@@ -249,6 +249,17 @@
     --surface-base: var(--color-black);
     --surface-subtle: var(--color-grey-700);
   }
+  /* Re-applies light tokens inside a .dark subtree (must come after .dark) */
+  .light {
+    --text-primary: var(--color-black);
+    --text-secondary: var(--color-grey-500);
+    --text-tertiary: var(--color-black-40);
+    --text-muted: var(--color-grey-600);
+    --border-strong: var(--color-black);
+    --border-subtle: var(--color-black-10);
+    --surface-base: var(--color-white);
+    --surface-subtle: var(--color-grey-300);
+  }
 }
 
 /* ─── Text color utilities ──────────────────────────────────────────────────── */
