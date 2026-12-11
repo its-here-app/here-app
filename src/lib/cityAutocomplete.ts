@@ -13,6 +13,54 @@ export type CitySuggestion = {
   is_primary: boolean;
 };
 
+const prediction = (place_id: string, ...terms: string[]): AutocompletePrediction => ({
+  place_id,
+  description: terms.join(", "),
+  terms: terms.map((value) => ({ value })),
+});
+
+/**
+ * NYC boroughs, which Places' `(cities)` filter never returns: it only keeps
+ * `locality` / `administrative_area_level_3` results, and Google types the
+ * boroughs as `sublocality_level_1`. So "brooklyn" comes back as Brooklyn MI,
+ * IA and OH with no Brooklyn, NY at all. Google addresses in these boroughs
+ * read "…, Brooklyn, NY 11211, USA", so as cities they also let spots there
+ * resolve to them (`resolveCityIdFromAddress`). Place IDs are the ones
+ * `types=(regions)` returns for each borough.
+ *
+ * Manhattan is left out on purpose: its addresses say "New York, NY", so
+ * Manhattan spots already belong to New York.
+ */
+const NYC_BOROUGHS: AutocompletePrediction[] = [
+  prediction("ChIJCSF8lBZEwokRhngABHRcdoI", "Brooklyn", "NY", "USA"),
+  prediction("ChIJK1kKR2lDwokRBXtcbIvRCUE", "Queens", "NY", "USA"),
+  prediction("ChIJsXxpOlWLwokRd1zxj6dDblU", "Bronx", "NY", "USA"),
+  prediction("ChIJ59T0ee9FwokReLy6NIUfJ1A", "Staten Island", "NY", "USA"),
+];
+
+const NYC_BOROUGH_IDS = new Set(NYC_BOROUGHS.map((b) => b.place_id));
+
+/** Boroughs the typed text could be heading for: "broo", "brooklyn",
+ *  "brooklyn, ny", "the bronx". `query` is already normalized. */
+export function boroughPredictionsFor(query: string): AutocompletePrediction[] {
+  const q = normalizeForMatch(query.replace(/,/g, " ")).replace(/^the /, "");
+  if (!q) return [];
+  return NYC_BOROUGHS.filter((p) =>
+    normalizeForMatch(p.description!.replace(/,/g, "")).startsWith(q),
+  );
+}
+
+/** Put the boroughs matching `query` ahead of Google's predictions, so they
+ *  rank as the primary city for their name ("Brooklyn" means NY, not MI). */
+export function withBoroughs(
+  predictions: AutocompletePrediction[],
+  query: string,
+): AutocompletePrediction[] {
+  const boroughs = boroughPredictionsFor(query);
+  const ids = new Set(boroughs.map((b) => b.place_id));
+  return [...boroughs, ...predictions.filter((p) => !ids.has(p.place_id))];
+}
+
 /**
  * Turn Places autocomplete predictions into city suggestions: the canonical
  * `display_name` stored in `cities` plus the `is_primary` flag. Shared by the
@@ -83,7 +131,11 @@ export function buildCitySuggestions(
     //   just the city name (not qualified with a country/state like "los angeles chile").
     //   The +2 accounts for trailing spaces or 1-2 extra chars mid-typing.
     const queryIsGeneric = query.length <= baseKey.length + 2;
-    const is_primary = baseNameDupes.has(dedupeKey)
+    // A borough is always the primary city for its name, however the query
+    // was typed ("brooklyn, ny" still means plain "Brooklyn").
+    const is_primary = NYC_BOROUGH_IDS.has(p.place_id)
+      ? true
+      : baseNameDupes.has(dedupeKey)
       ? baseNameFirstSeen.get(dedupeKey) === i
       : queryIsGeneric;
 
