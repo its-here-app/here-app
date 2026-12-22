@@ -1,21 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
-import { revalidateTag } from "next/cache";
 import { createClient } from "@supabase/supabase-js";
 import {
-  boroughPredictionsFor,
   buildCitySuggestions,
-  withBoroughs,
-  type AutocompletePrediction,
+  CITY_AND_DISTRICT_TYPES,
+  keepCities,
+  NEW_AUTOCOMPLETE_FIELD_MASK,
+  predictionsFromNewApi,
+  type NewAutocompleteResponse,
 } from "@/lib/cityAutocomplete";
 import { normalizeForMatch } from "@/lib/cityResolution";
-import {
-  isUsablePlacesStatus,
-  placesCoolingDown,
-  reportPlacesFailure,
-} from "@/lib/placesStatus";
+import { placesCoolingDown, reportPlacesFailure } from "@/lib/placesStatus";
 
 /**
  * Place Autocomplete proxy for city selection.
+ *
+ * Uses Places API (New), unlike the other Places routes: it can filter to
+ * cities plus top-level districts, which is how NYC's boroughs are found (see
+ * `keepCities`). It has its own quota, shared with scripts/backfill-cities.ts.
  *
  * Caching strategy:
  *  - Raw fetch() so Next's data cache applies. The @googlemaps SDK uses
@@ -35,17 +36,10 @@ const MIN_QUERY_LENGTH = 3;
 // Suggestions shown in the dropdown (Places itself returns at most 5).
 const MAX_SUGGESTIONS = 5;
 
-const AUTOCOMPLETE_URL =
-  "https://maps.googleapis.com/maps/api/place/autocomplete/json";
+const AUTOCOMPLETE_URL = "https://places.googleapis.com/v1/places:autocomplete";
 
 // Cache autocomplete prefixes for 7 days. City lists are effectively static.
 const CACHE_TTL_SECONDS = 60 * 60 * 24 * 7;
-
-type AutocompleteResponse = {
-  predictions?: AutocompletePrediction[];
-  status?: string;
-  error_message?: string;
-};
 
 function escapeLike(s: string): string {
   return s.replace(/[%_\\]/g, "\\$&");
@@ -89,37 +83,23 @@ function sortCityRows(rows: CityRow[], query: string): CityRow[] {
 
 /** The text is a complete city name we already store ("stockholm"), not a
  *  half-typed prefix or a qualified query ("portland, me") — safe to answer
- *  without asking Google. Rows on other prefixes could be missing cities. */
+ *  without asking Google. It must be the primary city of that name: knowing
+ *  only lesser ones (Zurich, KS) means the one people want may be missing. */
 function isConfidentDbMatch(query: string, rows: CityRow[]): boolean {
   const q = normalizeForMatch(query);
-  return rows.some((c) => baseName(c) === q);
+  return rows.some((c) => c.is_primary && baseName(c) === q);
 }
 
-/** DB rows plus any NYC borough the text matches, which `cities` may not hold
- *  yet (Google's city search never offers them; see `NYC_BOROUGHS`). The
- *  boroughs are primary, so they rank first among same-named cities. */
-function withBoroughRows(rows: CityRow[], query: string): CityRow[] {
-  const known = new Set(rows.map((r) => r.google_place_id));
-  const boroughs: CityRow[] = boroughPredictionsFor(query)
-    .filter((p) => !known.has(p.place_id!))
-    .map((p) => ({
-      google_place_id: p.place_id!,
-      display_name: p.terms!.slice(0, -1).map((t) => t.value).join(", "),
-      is_primary: true,
-    }));
-  return sortCityRows([...rows, ...boroughs], query);
-}
-
-function dbResponse(rows: CityRow[], query: string) {
+function dbResponse(rows: CityRow[]) {
   return NextResponse.json(
-    { cities: withBoroughRows(rows, query).slice(0, MAX_SUGGESTIONS) },
+    { cities: rows.slice(0, MAX_SUGGESTIONS) },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
 
 async function fallbackToDb(query: string) {
   try {
-    return dbResponse(await searchDb(query), query);
+    return dbResponse(await searchDb(query));
   } catch {
     return NextResponse.json(
       { cities: [] },
@@ -152,7 +132,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const known = await searchDb(query);
-    if (isConfidentDbMatch(query, known)) return dbResponse(known, query);
+    if (isConfidentDbMatch(query, known)) return dbResponse(known);
   } catch {
     // DB unavailable: fall through to Google.
   }
@@ -166,43 +146,42 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  if (placesCoolingDown()) return fallbackToDb(query);
+  if (placesCoolingDown("new")) return fallbackToDb(query);
 
   try {
-    const upstream =
-      `${AUTOCOMPLETE_URL}` +
-      `?input=${encodeURIComponent(query)}` +
-      `&types=(cities)` +
-      `&key=${apiKey}`;
-
-    const cacheTag = `cities-autocomplete:${query}`;
-    const res = await fetch(upstream, {
-      next: { revalidate: CACHE_TTL_SECONDS, tags: [cacheTag] },
+    // Next keys its data cache on the body too, so each query caches separately.
+    const res = await fetch(AUTOCOMPLETE_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": apiKey,
+        "X-Goog-FieldMask": NEW_AUTOCOMPLETE_FIELD_MASK,
+      },
+      body: JSON.stringify({
+        input: query,
+        includedPrimaryTypes: CITY_AND_DISTRICT_TYPES,
+      }),
+      next: { revalidate: CACHE_TTL_SECONDS },
     });
 
+    // Unlike the legacy API, errors are real HTTP errors, which Next's data
+    // cache doesn't store. No retry: on a quota error it would burn more.
     if (!res.ok) {
-      console.error("cities/autocomplete: upstream non-ok", res.status);
-      return NextResponse.json(
-        { error: "upstream error" },
-        { status: 502, headers: { "Cache-Control": "no-store" } },
+      const { error } = (await res
+        .json()
+        .catch(() => ({}))) as NewAutocompleteResponse;
+      reportPlacesFailure(
+        "cities/autocomplete",
+        error?.status ?? `HTTP ${res.status}`,
+        error?.message,
+        "new",
       );
-    }
-
-    const data = (await res.json()) as AutocompleteResponse;
-
-    // Places reports errors (REQUEST_DENIED, OVER_QUERY_LIMIT, ...) inside an
-    // HTTP 200, and Next's data cache stores any ok response.
-    if (!isUsablePlacesStatus(data.status)) {
-      // A bad answer may have been cached for this prefix (up to 7 days).
-      // Evict it so the next request asks Google again, and answer this one
-      // from the DB. No retry here: on a quota error it would just burn more.
-      reportPlacesFailure("cities/autocomplete", data.status, data.error_message);
-      revalidateTag(cacheTag, { expire: 0 });
       return fallbackToDb(query);
     }
 
+    const data = (await res.json()) as NewAutocompleteResponse;
     const cities = buildCitySuggestions(
-      withBoroughs(data.predictions ?? [], query),
+      keepCities(predictionsFromNewApi(data)),
       query,
     ).slice(0, MAX_SUGGESTIONS);
 
