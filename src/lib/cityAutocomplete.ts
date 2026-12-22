@@ -1,10 +1,11 @@
-import { normalizeForMatch } from "./cityResolution";
+import { isUsStateAbbr, normalizeForMatch } from "./cityResolution";
 
 export type AutocompleteTerm = { value: string };
 export type AutocompletePrediction = {
   place_id?: string;
   description?: string;
   terms?: AutocompleteTerm[];
+  types?: string[];
 };
 
 export type CitySuggestion = {
@@ -13,52 +14,93 @@ export type CitySuggestion = {
   is_primary: boolean;
 };
 
-const prediction = (place_id: string, ...terms: string[]): AutocompletePrediction => ({
-  place_id,
-  description: terms.join(", "),
-  terms: terms.map((value) => ({ value })),
-});
+/** Response of Places API (New) `places:autocomplete`, as far as we read it. */
+export type NewAutocompleteResponse = {
+  error?: { status?: string; message?: string };
+  suggestions?: {
+    placePrediction?: {
+      placeId?: string;
+      text?: { text?: string };
+      structuredFormat?: {
+        mainText?: { text?: string };
+        secondaryText?: { text?: string };
+      };
+      types?: string[];
+    };
+  }[];
+};
 
-/**
- * NYC boroughs, which Places' `(cities)` filter never returns: it only keeps
- * `locality` / `administrative_area_level_3` results, and Google types the
- * boroughs as `sublocality_level_1`. So "brooklyn" comes back as Brooklyn MI,
- * IA and OH with no Brooklyn, NY at all. Google addresses in these boroughs
- * read "…, Brooklyn, NY 11211, USA", so as cities they also let spots there
- * resolve to them (`resolveCityIdFromAddress`). Place IDs are the ones
- * `types=(regions)` returns for each borough.
- *
- * Manhattan is left out on purpose: its addresses say "New York, NY", so
- * Manhattan spots already belong to New York.
- */
-const NYC_BOROUGHS: AutocompletePrediction[] = [
-  prediction("ChIJCSF8lBZEwokRhngABHRcdoI", "Brooklyn", "NY", "USA"),
-  prediction("ChIJK1kKR2lDwokRBXtcbIvRCUE", "Queens", "NY", "USA"),
-  prediction("ChIJsXxpOlWLwokRd1zxj6dDblU", "Bronx", "NY", "USA"),
-  prediction("ChIJ59T0ee9FwokReLy6NIUfJ1A", "Staten Island", "NY", "USA"),
-];
+/** `X-Goog-FieldMask` covering what `predictionsFromNewApi` reads. */
+export const NEW_AUTOCOMPLETE_FIELD_MASK = [
+  "placeId",
+  "text.text",
+  "structuredFormat",
+  "types",
+]
+  .map((f) => `suggestions.placePrediction.${f}`)
+  .join(",");
 
-const NYC_BOROUGH_IDS = new Set(NYC_BOROUGHS.map((b) => b.place_id));
-
-/** Boroughs the typed text could be heading for: "broo", "brooklyn",
- *  "brooklyn, ny", "the bronx". `query` is already normalized. */
-export function boroughPredictionsFor(query: string): AutocompletePrediction[] {
-  const q = normalizeForMatch(query.replace(/,/g, " ")).replace(/^the /, "");
-  if (!q) return [];
-  return NYC_BOROUGHS.filter((p) =>
-    normalizeForMatch(p.description!.replace(/,/g, "")).startsWith(q),
-  );
+/** Reshape a Places API (New) response into the legacy prediction form. It has
+ *  no `terms`, so they're rebuilt from main text + comma-split secondary text. */
+export function predictionsFromNewApi(
+  data: NewAutocompleteResponse,
+): AutocompletePrediction[] {
+  return (data.suggestions ?? []).flatMap((s) => {
+    const p = s.placePrediction;
+    const main = p?.structuredFormat?.mainText?.text;
+    if (!p?.placeId || !main) return [];
+    const secondary = p.structuredFormat?.secondaryText?.text ?? "";
+    const terms = [
+      main,
+      ...secondary.split(",").map((t) => t.trim()).filter(Boolean),
+    ];
+    return [
+      {
+        place_id: p.placeId,
+        description: p.text?.text,
+        terms: terms.map((value) => ({ value })),
+        types: p.types,
+      },
+    ];
+  });
 }
 
-/** Put the boroughs matching `query` ahead of Google's predictions, so they
- *  rank as the primary city for their name ("Brooklyn" means NY, not MI). */
-export function withBoroughs(
+const DISTRICT_TYPE = "sublocality_level_1";
+
+/**
+ * Place types to request: what `(cities)` stands for, plus top-level districts.
+ * Google types NYC's boroughs as districts, so `(cities)` never returns them
+ * ("brooklyn" gives Brooklyn MI, IA and OH, but no Brooklyn, NY).
+ * Pass the results through `keepCities`.
+ */
+export const CITY_AND_DISTRICT_TYPES = [
+  "locality",
+  "administrative_area_level_3",
+  DISTRICT_TYPE,
+];
+
+/**
+ * Drop districts that aren't cities in their own right.
+ *
+ * A city here is whatever Google writes in the city part of an address, since
+ * that's what spots are matched on (`resolveCityIdFromAddress`). A district
+ * qualifies only when it sits directly under a US state ("Brooklyn, NY, USA":
+ * addresses read "…, Brooklyn, NY 11211"). One with a parent city ("Manhattan,
+ * New York, NY, USA", "Gangnam-gu, Seoul, South Korea") doesn't: its spots
+ * belong to the parent, so a playlist there would never match any.
+ */
+export function keepCities(
   predictions: AutocompletePrediction[],
-  query: string,
 ): AutocompletePrediction[] {
-  const boroughs = boroughPredictionsFor(query);
-  const ids = new Set(boroughs.map((b) => b.place_id));
-  return [...boroughs, ...predictions.filter((p) => !ids.has(p.place_id))];
+  return predictions.flatMap((p) => {
+    if (!p.types?.includes(DISTRICT_TYPE)) return [p];
+    const [name, state, country, ...rest] = (p.terms ?? []).map((t) => t.value);
+    if (country !== "USA" || rest.length > 0 || !isUsStateAbbr(state)) return [];
+    // Google echoes a typed article ("the bronx" -> "The Bronx") for the same
+    // place, but addresses say "Bronx, NY".
+    const value = name.replace(/^the /i, "");
+    return [{ ...p, terms: [{ value }, { value: state }, { value: country }] }];
+  });
 }
 
 /**
@@ -76,8 +118,8 @@ export function buildCitySuggestions(
   // Determine is_primary for each prediction. Google returns results ranked
   // by popularity, so the first occurrence of a base name is the most well-known city.
 
-  // First pass: find which base names (first term) appear more than once
-  // *within the same country*. Scoping by country too (not just base name)
+  // First pass: find the first (most popular) prediction for each base name
+  // (first term) *within the same country*. Scoping by country too (not just base name)
   // means "Brayton, UK" and "Brayton, Australia" each get to be primary
   // independently instead of competing — a same-named town on the other
   // side of the world shouldn't force a qualified "Brayton, NSW, Australia"
@@ -86,17 +128,12 @@ export function buildCitySuggestions(
   // still disambiguate correctly since they share both base name and country.
   // Normalize diacritics so "Los Angeles" and "Los Ángeles" are treated as the same base.
   const baseNameFirstSeen = new Map<string, number>();
-  const baseNameDupes = new Set<string>();
   for (let i = 0; i < predictions.length; i++) {
     const terms = predictions[i].terms ?? [];
     const base = normalizeForMatch(terms[0]?.value ?? "");
     const country = normalizeForMatch(terms[terms.length - 1]?.value ?? "");
     const key = `${base}|${country}`;
-    if (baseNameFirstSeen.has(key)) {
-      baseNameDupes.add(key);
-    } else {
-      baseNameFirstSeen.set(key, i);
-    }
+    if (!baseNameFirstSeen.has(key)) baseNameFirstSeen.set(key, i);
   }
 
   // Second pass: build each city's full canonical name and is_primary flag.
@@ -125,19 +162,15 @@ export function buildCitySuggestions(
         ? terms.map((t) => t.value).join(", ")
         : (p.description ?? baseName);
 
-    // Primary = the most popular city for this base name *within its country*.
-    // - If same-country duplicates exist in results, the first one wins (Google ranks by popularity).
-    // - If unique within its country, only mark primary if the user's query is roughly
-    //   just the city name (not qualified with a country/state like "los angeles chile").
-    //   The +2 accounts for trailing spaces or 1-2 extra chars mid-typing.
-    const queryIsGeneric = query.length <= baseKey.length + 2;
-    // A borough is always the primary city for its name, however the query
-    // was typed ("brooklyn, ny" still means plain "Brooklyn").
-    const is_primary = NYC_BOROUGH_IDS.has(p.place_id)
-      ? true
-      : baseNameDupes.has(dedupeKey)
-      ? baseNameFirstSeen.get(dedupeKey) === i
-      : queryIsGeneric;
+    // Primary = the most popular city for this base name *within its country*:
+    // the first one in the results (Google ranks by popularity). Only trusted
+    // when the query is roughly just the city name. A qualified one ("los
+    // angeles chile", "brooklyn, ny") ranks by the qualifier, not popularity.
+    // The +2 accounts for trailing spaces or 1-2 extra chars mid-typing.
+    const queryIsGeneric =
+      query.replace(/^the /, "").length <= baseKey.length + 2;
+    const is_primary =
+      queryIsGeneric && baseNameFirstSeen.get(dedupeKey) === i;
 
     return { google_place_id: p.place_id, display_name, is_primary };
   });

@@ -13,14 +13,14 @@ export async function upsertCityAction(params: {
     process.env.SUPABASE_SECRET_KEY!,
   );
 
-  // Upsert: insert if new, update display_name and is_primary if changed.
+  // Upsert: insert if new, update display_name if changed. is_primary is only
+  // ever raised: false can just mean the user typed a qualified name
+  // ("brooklyn, ny"), which says nothing about how well known the city is.
   const row: Record<string, unknown> = {
     google_place_id: params.google_place_id,
     display_name: params.display_name,
   };
-  if (params.is_primary !== undefined) {
-    row.is_primary = params.is_primary;
-  }
+  if (params.is_primary) row.is_primary = true;
 
   // Check if this city already has coordinates; if not, resolve them.
   // Geocoded from the display name via Open-Meteo rather than from the place

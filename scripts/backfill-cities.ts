@@ -25,9 +25,8 @@
  * explicit --limit N or --all. Without --apply it still makes real Places
  * requests (default 25) so you can eyeball the matches; --plan makes none.
  *
- * API: --api new (default) uses Places API (New), a separate product from the
- * legacy API the live route calls, so the backfill uses its own quota and free
- * tier rather than users'. Enable "Places API (New)" on the key's project.
+ * API: --api new (default) uses Places API (New), the one the live route calls,
+ * so a big run eats into the quota and free tier users need. Enable "Places API (New)" on the key's project.
  * --compare looks the first --limit cities up in both APIs (costs legacy
  * quota too) and prints any name/place-id differences; run it before applying.
  *
@@ -45,7 +44,10 @@ import { readFileSync } from "fs";
 import { createClient } from "@supabase/supabase-js";
 import {
   buildCitySuggestions,
+  NEW_AUTOCOMPLETE_FIELD_MASK,
+  predictionsFromNewApi,
   type AutocompletePrediction,
+  type NewAutocompleteResponse,
 } from "../src/lib/cityAutocomplete";
 import {
   normalizeForMatch,
@@ -204,11 +206,8 @@ async function fetchLegacy(input: string): Promise<Fetched> {
 }
 
 /**
- * Places API (New). Separate product from the legacy API the live route uses,
- * with its own quota and free tier, so the backfill doesn't eat into what
- * users need. It has no `terms` array, so predictions are reshaped into the
- * legacy form (main text + comma-split secondary text) to go through the same
- * naming code; run --compare first to confirm the names come out identical.
+ * Places API (New), reshaped into the legacy form to go through the same naming
+ * code; run --compare first to confirm the names come out identical.
  */
 async function fetchNew(input: string): Promise<Fetched> {
   const res = await fetch(NEW_AUTOCOMPLETE_URL, {
@@ -216,21 +215,11 @@ async function fetchNew(input: string): Promise<Fetched> {
     headers: {
       "Content-Type": "application/json",
       "X-Goog-Api-Key": apiKey!,
-      "X-Goog-FieldMask":
-        "suggestions.placePrediction.placeId,suggestions.placePrediction.text.text,suggestions.placePrediction.structuredFormat",
+      "X-Goog-FieldMask": NEW_AUTOCOMPLETE_FIELD_MASK,
     },
     body: JSON.stringify({ input, includedPrimaryTypes: ["(cities)"] }),
   });
-  const data = (await res.json()) as {
-    error?: { status?: string; message?: string };
-    suggestions?: {
-      placePrediction?: {
-        placeId?: string;
-        text?: { text?: string };
-        structuredFormat?: { mainText?: { text?: string }; secondaryText?: { text?: string } };
-      };
-    }[];
-  };
+  const data = (await res.json()) as NewAutocompleteResponse;
   if (!res.ok || data.error) {
     return {
       kind: "quota",
@@ -238,15 +227,7 @@ async function fetchNew(input: string): Promise<Fetched> {
       message: data.error?.message ?? "",
     };
   }
-  const predictions = (data.suggestions ?? []).flatMap((s) => {
-    const p = s.placePrediction;
-    const main = p?.structuredFormat?.mainText?.text;
-    if (!p?.placeId || !main) return [];
-    const secondary = p.structuredFormat?.secondaryText?.text ?? "";
-    const terms = [main, ...secondary.split(",").map((t) => t.trim()).filter(Boolean)];
-    return [{ place_id: p.placeId, description: p.text?.text, terms: terms.map((value) => ({ value })) }];
-  });
-  return { kind: "ok", predictions };
+  return { kind: "ok", predictions: predictionsFromNewApi(data) };
 }
 
 /** Query text qualified so the intended city outranks same-named ones. */
